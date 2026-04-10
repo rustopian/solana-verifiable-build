@@ -1235,29 +1235,32 @@ fn build_args(
                 })
                 .and_then(|output| {
                     ensure!(output.status.success(), "Failed to search for Cargo.toml in root directory");
-                    let mut options = vec![];
+                    let mut options: Vec<(String, String)> = vec![];
                     for path in String::from_utf8(output.stdout)?.split("\n") {
                         match get_lib_name_from_cargo_toml(path) {
                             Ok(name) => {
-                                options.push(name);
+                                options.push((name, path.to_string()));
                             }
                             Err(_) => {
                                 continue;
                             }
                         }
                     }
+                    options.sort_by_key(|(_, path)| path.len());
+                    options.dedup_by(|(a, _), (b, _)| a == b);
                     if options.len() != 1 {
+                        let names: Vec<&str> = options.iter().map(|(n, _)| n.as_str()).collect();
                         println!(
-                            "Found multiple possible targets in root directory: {options:?}"
+                            "Found multiple possible targets in root directory: {names:?}"
                         );
                         println!(
                             "Please explicitly specify the target with the --library-name <name> option"
                         );
                         Err(anyhow::format_err!(
-                            "Multiple library targets found: {options:?}"
+                            "Multiple library targets found: {names:?}"
                         ))
                     } else {
-                        Ok(options[0].clone())
+                        Ok(options[0].0.clone())
                     }
                 })?
         }
@@ -1795,17 +1798,15 @@ fn find_relative_manifest_path_and_build_path(
                 output.status.success(),
                 "Failed to find Cargo.toml files in root directory"
             );
+            let mut best: Option<String> = None;
             for p in String::from_utf8(output.stdout)?.split("\n") {
                 match get_lib_name_from_cargo_toml(p) {
                     Ok(name) => {
                         if name == library_name {
-                            let manifest_path = p.to_string().replace(mount_path, "");
-                            let build_path = p
-                                .to_string()
-                                .replace("Cargo.toml", "")
-                                .replace(mount_path, "");
-
-                            return Ok((manifest_path, build_path));
+                            let is_shorter = best.as_ref().map_or(true, |b| p.len() < b.len());
+                            if is_shorter {
+                                best = Some(p.to_string());
+                            }
                         }
                     }
                     Err(_) => {
@@ -1813,9 +1814,16 @@ fn find_relative_manifest_path_and_build_path(
                     }
                 }
             }
-            Err(anyhow!(
-                "No valid Cargo.toml file found in the directory for the library-name {library_name}"
-            ))
+            match best {
+                Some(p) => {
+                    let manifest_path = p.replace(mount_path, "");
+                    let build_path = p.replace("Cargo.toml", "").replace(mount_path, "");
+                    Ok((manifest_path, build_path))
+                }
+                None => Err(anyhow!(
+                    "No valid Cargo.toml file found in the directory for the library-name {library_name}"
+                )),
+            }
         })
 }
 
